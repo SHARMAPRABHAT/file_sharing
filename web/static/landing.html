@@ -126,47 +126,11 @@
         <h2>Watch a few key lessons before you commit.</h2>
       </div>
 
-      <div class="video-grid">
-        <article class="video-card">
-          <div class="video-frame">
-            <iframe
-              src="https://www.youtube.com/embed/5f8M8tQDfm0"
-              title="UGC NET Paper 1 Masterclass: Concepts + MCQs + Tips"
-              loading="lazy"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-              referrerpolicy="strict-origin-when-cross-origin"
-              allowfullscreen
-            ></iframe>
-          </div>
-          <h3>Core Concepts</h3>
-        </article>
-
-        <article class="video-card">
-          <div class="video-frame">
-            <iframe
-              src="https://www.youtube.com/embed/Qy7uc_Rd02w"
-              title="Higher Education का Legal Framework: Constitution से Campus तक!"
-              loading="lazy"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-              referrerpolicy="strict-origin-when-cross-origin"
-              allowfullscreen
-            ></iframe>
-          </div>
-          <h3>Legal Framework</h3>
-        </article>
-
-        <article class="video-card">
-          <div class="video-frame">
-            <iframe
-              src="https://www.youtube.com/embed/yj09NH5Oz3o"
-              title="Bank ≠ Just Deposits! Know How Commercial Banks Drive the Economy!"
-              loading="lazy"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-              referrerpolicy="strict-origin-when-cross-origin"
-              allowfullscreen
-            ></iframe>
-          </div>
-          <h3>Banking Systems</h3>
+      <div class="video-grid" id="videoGrid">
+        <article class="video-card loading-card">
+          <p class="note-kicker">Loading</p>
+          <h3>Loading videos...</h3>
+          <p>Available lectures will load from the backend.</p>
         </article>
 
         <article class="video-card video-cta">
@@ -471,8 +435,80 @@
       navToggle.querySelector('.nav-toggle-text').textContent = 'Menu';
     });
 
+    function escapeHTML(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeVideoURL(raw) {
+      try {
+        const parsed = new URL(String(raw || '').trim());
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.href;
+        }
+      } catch (err) {
+        return '';
+      }
+      return '';
+    }
+
+    async function updateVideos() {
+      const videoGrid = document.getElementById('videoGrid');
+      const ctaHTML = `
+        <article class="video-card video-cta">
+          <div>
+            <p class="eyebrow">Neha's Academy</p>
+            <h3>Continue with free lectures and course videos.</h3>
+            <a class="btn outline" href="https://www.youtube.com/@NehaS_Academy" target="_blank" rel="noopener">Open YouTube Channel</a>
+          </div>
+        </article>
+      `;
+
+      try {
+        const response = await fetch('/api/videos');
+        const data = await response.json();
+
+        if (!response.ok || !Array.isArray(data)) {
+          throw new Error('No videos available');
+        }
+
+        const cardsHTML = data
+          .map((video) => {
+            const src = safeVideoURL(video.link);
+            const title = escapeHTML(video.title || 'Untitled Video');
+            if (!src) return '';
+            return `
+              <article class="video-card">
+                <div class="video-frame">
+                  <iframe
+                    src="${escapeHTML(src)}"
+                    title="${title}"
+                    loading="lazy"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerpolicy="strict-origin-when-cross-origin"
+                    allowfullscreen
+                  ></iframe>
+                </div>
+                <h3>${title}</h3>
+              </article>
+            `;
+          })
+          .join('');
+
+        videoGrid.innerHTML = cardsHTML + ctaHTML;
+      } catch (error) {
+        videoGrid.setAttribute('data-status', 'fallback');
+        videoGrid.innerHTML = ctaHTML;
+      }
+    }
+
     document.getElementById('year').textContent = new Date().getFullYear();
     updateProducts();
+    updateVideos();
   </script>
 </body>
 </html>

@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	htmltemplate "html/template"
 	"io"
 	"log"
 	"net/http"
@@ -72,6 +71,21 @@ type Category struct {
 	Description string `json:"description"`
 }
 
+type Video struct {
+	Title  string `json:"title"`
+	Link   string `json:"link"`
+	Status string `json:"status,omitempty"`
+}
+
+type Review struct {
+	Name       string `json:"name"`
+	ShortDesc1 string `json:"short_desc1"`
+	ShortDesc2 string `json:"short_desc2"`
+	Review     string `json:"review"`
+	Image      string `json:"image"`
+	Status     string `json:"status,omitempty"`
+}
+
 type CreateOrderReq struct {
 	ContentID string `json:"content_id"`
 	Name      string `json:"name"`
@@ -117,15 +131,11 @@ type ContactReq struct {
 type CourseOfferState struct {
 	Title           string            `json:"title"`
 	Description     string            `json:"description,omitempty"`
-	OfferTitle      string            `json:"offer_title,omitempty"`
 	Price           int               `json:"price,omitempty"`
-	DiscountPrice   int               `json:"discount_price,omitempty"`
-	EarlyBirdPrice  int               `json:"early_bird_price,omitempty"`
 	OfferPrice      int               `json:"offer_price,omitempty"`
 	DiscountPercent int               `json:"discount_percent,omitempty"`
 	Sold            int               `json:"sold"`
 	Total           int               `json:"total"`
-	GuideURL        string            `json:"guide_url,omitempty"`
 	GoogleDriveID   string            `json:"google_drive_id,omitempty"`
 	GoogleDriveIDs  []GoogleDriveLink `json:"google_drive_ids,omitempty"`
 	FilePath        string            `json:"file_path,omitempty"`
@@ -133,11 +143,6 @@ type CourseOfferState struct {
 
 type CourseOfferFile struct {
 	Courses map[string]CourseOfferState `json:"courses"`
-}
-
-type CourseCatalog struct {
-	Courses map[string]CourseOfferState
-	Order   []string
 }
 
 type CoursePurchaseReq struct {
@@ -163,12 +168,7 @@ type CourseCreateOrderResp struct {
 }
 
 var offerStateMu sync.Mutex
-
-var (
-	courseCatalogMu     sync.RWMutex
-	courseCatalog       = CourseCatalog{Courses: map[string]CourseOfferState{}}
-	courseCatalogLoaded bool
-)
+var offerStatePath = "./data/course-offers.json"
 
 // AccessToken deprecated: using Google Drive links instead
 type AccessToken struct {
@@ -181,7 +181,7 @@ type AccessToken struct {
 	CreatedAt time.Time
 }
 
-var defaultCategories = []Category{
+var categories = []Category{
 	{
 		ID:          "paper-1-dictionary",
 		Title:       "PAPER 1 DICTIONARY",
@@ -202,17 +202,6 @@ var defaultCategories = []Category{
 		Title:       "COMMERCE SPECIAL NOTES",
 		Description: "Special Commerce notes for revision and practice.",
 	},
-}
-
-var (
-	categoriesMu sync.RWMutex
-	categories   = append([]Category(nil), defaultCategories...)
-)
-
-func getCategories() []Category {
-	categoriesMu.RLock()
-	defer categoriesMu.RUnlock()
-	return append([]Category(nil), categories...)
 }
 
 // contents and contentOrder are loaded dynamically from Google Sheets.
@@ -251,6 +240,34 @@ func getAllContents() map[string]Content {
 	return out
 }
 
+// videos is loaded dynamically from Google Sheets and protected by videosMu.
+var (
+	videos   = []Video{}
+	videosMu sync.RWMutex
+)
+
+// getVideos safely returns a copy of the loaded videos slice.
+func getVideos() []Video {
+	videosMu.RLock()
+	defer videosMu.RUnlock()
+	out := make([]Video, len(videos))
+	copy(out, videos)
+	return out
+}
+
+var (
+	reviews   = []Review{}
+	reviewsMu sync.RWMutex
+)
+
+func getReviews() []Review {
+	reviewsMu.RLock()
+	defer reviewsMu.RUnlock()
+	out := make([]Review, len(reviews))
+	copy(out, reviews)
+	return out
+}
+
 // Deprecated: token-based system replaced with Google Drive direct links
 var (
 	tokenStore = map[string]AccessToken{}
@@ -264,46 +281,28 @@ func main() {
 
 	port := getenv("APP_PORT", "8080")
 	sheetID := getenv("GOOGLE_SHEET_ID", "")
-	categorySheetID := getenv("GOOGLE_CATEGORY_SHEET_ID", "1M8UoN1uuDX_m2U1o3GVAAQCYKqxTsoJtbgZbbgH5LGU")
-	courseSheetID := getenv("GOOGLE_COURSE_SHEET_ID", "1M8UoN1uuDX_m2U1o3GVAAQCYKqxTsoJtbgZbbgH5LGU")
+	videosSheetGIDStr := strings.TrimSpace(getenv("GOOGLE_VIDEOS_SHEET_GID", ""))
+	reviewsSheetGIDStr := strings.TrimSpace(getenv("GOOGLE_REVIEWS_SHEET_GID", ""))
 	sheetRefreshMin := getenvInt("SHEET_REFRESH_MINUTES", 5)
 
-	if categorySheetID != "" {
-		if err := loadCategoriesFromSheet(categorySheetID, 548445004); err != nil {
-			log.Printf("⚠️ failed to load categories from Google Sheet: %v (using fallback categories)", err)
+	videosSheetGID := -1
+	if videosSheetGIDStr != "" {
+		parsedGID, err := strconv.Atoi(videosSheetGIDStr)
+		if err != nil {
+			log.Printf("⚠️ invalid GOOGLE_VIDEOS_SHEET_GID=%q: %v", videosSheetGIDStr, err)
 		} else {
-			log.Printf("✅ Loaded %d categories from Google Sheet", len(getCategories()))
+			videosSheetGID = parsedGID
 		}
-		go func() {
-			ticker := time.NewTicker(time.Duration(sheetRefreshMin) * time.Minute)
-			defer ticker.Stop()
-			for range ticker.C {
-				if err := loadCategoriesFromSheet(categorySheetID, 548445004); err != nil {
-					log.Printf("⚠️ category sheet refresh failed: %v", err)
-				} else {
-					log.Printf("🔄 Refreshed %d categories from Google Sheet", len(getCategories()))
-				}
-			}
-		}()
 	}
 
-	if courseSheetID != "" {
-		if err := loadCourseCatalogFromSheet(courseSheetID, 1320525194); err != nil {
-			log.Printf("⚠️ failed to load course catalog from Google Sheet: %v", err)
+	reviewsSheetGID := -1
+	if reviewsSheetGIDStr != "" {
+		parsedGID, err := strconv.Atoi(reviewsSheetGIDStr)
+		if err != nil {
+			log.Printf("⚠️ invalid GOOGLE_REVIEWS_SHEET_GID=%q: %v", reviewsSheetGIDStr, err)
 		} else {
-			log.Printf("✅ Loaded %d courses from Google Sheet", len(getCourseCatalog().Courses))
+			reviewsSheetGID = parsedGID
 		}
-		go func() {
-			ticker := time.NewTicker(time.Duration(sheetRefreshMin) * time.Minute)
-			defer ticker.Stop()
-			for range ticker.C {
-				if err := loadCourseCatalogFromSheet(courseSheetID, 1320525194); err != nil {
-					log.Printf("⚠️ course catalog sheet refresh failed: %v", err)
-				} else {
-					log.Printf("🔄 Refreshed %d courses from Google Sheet", len(getCourseCatalog().Courses))
-				}
-			}
-		}()
 	}
 
 	keyID := getenv("RAZORPAY_KEY_ID", "")
@@ -317,7 +316,7 @@ func main() {
 		RefreshToken: getenv("GOOGLE_DRIVE_REFRESH_TOKEN", ""),
 	}
 
-	// Load contents from Google Sheet if configured
+	// Load contents and videos from Google Sheet if configured
 	if sheetID != "" {
 		if err := loadContentsFromSheet(sheetID); err != nil {
 			log.Printf("⚠️ failed to load contents from Google Sheet: %v (starting with empty content)", err)
@@ -326,6 +325,30 @@ func main() {
 			count := len(contents)
 			contentsMu.RUnlock()
 			log.Printf("✅ Loaded %d content items from Google Sheet", count)
+		}
+		if videosSheetGID >= 0 {
+			if err := loadVideosFromSheet(sheetID, videosSheetGID); err != nil {
+				log.Printf("⚠️ failed to load videos from Google Sheet: %v (starting with empty videos)", err)
+			} else {
+				videosMu.RLock()
+				count := len(videos)
+				videosMu.RUnlock()
+				log.Printf("✅ Loaded %d video items from Google Sheet", count)
+			}
+		} else {
+			log.Printf("⚠️ GOOGLE_VIDEOS_SHEET_GID is not set; no videos will be loaded from Google Sheets.")
+		}
+		if reviewsSheetGID >= 0 {
+			if err := loadReviewsFromSheet(sheetID, reviewsSheetGID); err != nil {
+				log.Printf("⚠️ failed to load reviews from Google Sheet: %v (starting with empty reviews)", err)
+			} else {
+				reviewsMu.RLock()
+				count := len(reviews)
+				reviewsMu.RUnlock()
+				log.Printf("✅ Loaded %d student reviews from Google Sheet", count)
+			}
+		} else {
+			log.Printf("⚠️ GOOGLE_REVIEWS_SHEET_GID is not set; no reviews will be loaded from Google Sheets.")
 		}
 		// Start background refresh
 		go func() {
@@ -340,10 +363,30 @@ func main() {
 					contentsMu.RUnlock()
 					log.Printf("🔄 Refreshed %d content items from Google Sheet", count)
 				}
+				if videosSheetGID >= 0 {
+					if err := loadVideosFromSheet(sheetID, videosSheetGID); err != nil {
+						log.Printf("⚠️ videos sheet refresh failed: %v", err)
+					} else {
+						videosMu.RLock()
+						count := len(videos)
+						videosMu.RUnlock()
+						log.Printf("🔄 Refreshed %d video items from Google Sheet", count)
+					}
+				}
+				if reviewsSheetGID >= 0 {
+					if err := loadReviewsFromSheet(sheetID, reviewsSheetGID); err != nil {
+						log.Printf("⚠️ reviews sheet refresh failed: %v", err)
+					} else {
+						reviewsMu.RLock()
+						count := len(reviews)
+						reviewsMu.RUnlock()
+						log.Printf("🔄 Refreshed %d student reviews from Google Sheet", count)
+					}
+				}
 			}
 		}()
 	} else {
-		log.Printf("⚠️ GOOGLE_SHEET_ID is not set; no content will be loaded. Set it to the spreadsheet ID to load content from Google Sheets.")
+		log.Printf("⚠️ GOOGLE_SHEET_ID is not set; no content or videos will be loaded. Set it to the spreadsheet ID to load data from Google Sheets.")
 	}
 
 	var razorpayClient *razorpay.Client
@@ -409,12 +452,24 @@ func main() {
 	})
 
 	r.GET("/api/categories", func(c *gin.Context) {
-		c.JSON(http.StatusOK, getCategories())
+		c.JSON(http.StatusOK, categories)
+	})
+
+	r.GET("/api/videos", func(c *gin.Context) {
+		c.JSON(http.StatusOK, getVideos())
+	})
+
+	r.GET("/api/reviews", func(c *gin.Context) {
+		c.JSON(http.StatusOK, getReviews())
 	})
 
 	r.GET("/api/course-offers", func(c *gin.Context) {
-		catalog := getCourseCatalog()
-		c.JSON(http.StatusOK, gin.H{"courses": catalog.Courses, "course_order": catalog.Order})
+		state, err := loadCourseOffers()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load course offer state"})
+			return
+		}
+		c.JSON(http.StatusOK, state)
 	})
 
 	r.POST("/api/course-offers/claim", func(c *gin.Context) {
@@ -436,8 +491,12 @@ func main() {
 			return
 		}
 
-		catalog := getCourseCatalog()
-		course, ok := catalog.Courses[req.CourseID]
+		state, err := loadCourseOffers()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load course offer state"})
+			return
+		}
+		course, ok := state.Courses[req.CourseID]
 		if !ok {
 			c.JSON(http.StatusNotFound, gin.H{"error": "course not found"})
 			return
@@ -496,8 +555,12 @@ func main() {
 
 		offerStateMu.Lock()
 		defer offerStateMu.Unlock()
-		catalog := getCourseCatalog()
-		course, ok := catalog.Courses[req.CourseID]
+		state, err := loadCourseOffers()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load course offer state"})
+			return
+		}
+		course, ok := state.Courses[req.CourseID]
 		if !ok {
 			c.JSON(http.StatusNotFound, gin.H{"error": "course not found"})
 			return
@@ -507,7 +570,11 @@ func main() {
 			return
 		}
 		course.Sold++
-		updateCourseCatalogSold(req.CourseID, course.Sold)
+		state.Courses[req.CourseID] = course
+		if err := saveCourseOffers(state); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save course offer state"})
+			return
+		}
 		if driveOAuth.Configured() {
 			courseDriveContent := Content{
 				ID:             req.CourseID,
@@ -735,221 +802,6 @@ func sheetCSVURL(sheetID string, gid int) string {
 	return fmt.Sprintf("https://docs.google.com/spreadsheets/d/%s/export?format=csv&gid=%d", url.PathEscape(sheetID), gid)
 }
 
-func loadCategoriesFromSheet(sheetID string, gid int) error {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(sheetCSVURL(sheetID, gid))
-	if err != nil {
-		return fmt.Errorf("failed to fetch category sheet CSV: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("category sheet CSV fetch returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	loaded, err := parseCategoriesCSV(resp.Body)
-	if err != nil {
-		return err
-	}
-
-	categoriesMu.Lock()
-	categories = loaded
-	categoriesMu.Unlock()
-	return nil
-}
-
-func loadCourseCatalogFromSheet(sheetID string, gid int) error {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(sheetCSVURL(sheetID, gid))
-	if err != nil {
-		return fmt.Errorf("failed to fetch course catalog CSV: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("course catalog CSV fetch returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	loaded, err := parseCourseCatalogCSV(resp.Body)
-	if err != nil {
-		return err
-	}
-
-	courseCatalogMu.Lock()
-	courseCatalog = loaded
-	courseCatalogLoaded = true
-	courseCatalogMu.Unlock()
-	return nil
-}
-
-func parseCourseCatalogCSV(r io.Reader) (CourseCatalog, error) {
-	reader := csv.NewReader(r)
-	reader.LazyQuotes = true
-	records, err := reader.ReadAll()
-	if err != nil {
-		return CourseCatalog{}, fmt.Errorf("failed to parse course catalog CSV: %w", err)
-	}
-	if len(records) < 2 {
-		return CourseCatalog{}, fmt.Errorf("course catalog sheet has no data rows (only %d rows)", len(records))
-	}
-
-	colIdx := map[string]int{}
-	for i, header := range records[0] {
-		name := strings.ToLower(strings.TrimSpace(header))
-		name = strings.Join(strings.Fields(name), " ")
-		colIdx[name] = i
-	}
-	col := func(row []string, name string) string {
-		idx, ok := colIdx[name]
-		if !ok || idx >= len(row) {
-			return ""
-		}
-		return strings.TrimSpace(row[idx])
-	}
-	firstCol := func(row []string, names ...string) string {
-		for _, name := range names {
-			if value := col(row, name); value != "" {
-				return value
-			}
-		}
-		return ""
-	}
-
-	for _, name := range []string{"status"} {
-		if _, ok := colIdx[name]; !ok {
-			return CourseCatalog{}, fmt.Errorf("course catalog sheet is missing required column: %q", name)
-		}
-	}
-
-	catalog := CourseCatalog{
-		Courses: make(map[string]CourseOfferState),
-		Order:   make([]string, 0, len(records)-1),
-	}
-	for _, row := range records[1:] {
-		status := col(row, "status")
-		if !strings.EqualFold(status, "enable") && !strings.EqualFold(status, "enabled") {
-			continue
-		}
-		id := firstCol(row, "pack", "course id")
-		title := firstCol(row, "title", "course title")
-		if id == "" || title == "" {
-			continue
-		}
-		if _, exists := catalog.Courses[id]; exists {
-			return CourseCatalog{}, fmt.Errorf("course catalog contains duplicate course id %q", id)
-		}
-
-		price := parseCurrencyInt(firstCol(row, "price", "original price"))
-		discountPrice := parseCurrencyInt(firstCol(row, "discount_price", "discount price"))
-		earlyBirdPrice := parseCurrencyInt(firstCol(row, "early_bird_price", "early bird price"))
-		offerPrice := parseCurrencyInt(firstCol(row, "offer_price", "offer price"))
-		if offerPrice == 0 {
-			offerPrice = earlyBirdPrice
-		}
-		total := parseCurrencyInt(firstCol(row, "total", "total seats"))
-		sold := parseCurrencyInt(firstCol(row, "sold", "seats filled"))
-		discountPercent := parseCurrencyInt(firstCol(row, "discount_percent", "discount percent"))
-		if discountPercent == 0 && price > 0 && offerPrice < price {
-			discountPercent = (price - offerPrice) * 100 / price
-		}
-		catalog.Courses[id] = CourseOfferState{
-			Title:           title,
-			Description:     firstCol(row, "description"),
-			OfferTitle:      firstCol(row, "offer_title", "offer title"),
-			Price:           price,
-			DiscountPrice:   discountPrice,
-			EarlyBirdPrice:  earlyBirdPrice,
-			OfferPrice:      offerPrice,
-			DiscountPercent: discountPercent,
-			Total:           total,
-			Sold:            sold,
-			GuideURL:        firstCol(row, "guide_url", "guide url"),
-			GoogleDriveID:   firstCol(row, "google_drive_id"),
-		}
-		catalog.Order = append(catalog.Order, id)
-	}
-	return catalog, nil
-}
-
-func getCourseCatalog() CourseCatalog {
-	courseCatalogMu.RLock()
-	defer courseCatalogMu.RUnlock()
-	catalog := CourseCatalog{
-		Courses: make(map[string]CourseOfferState, len(courseCatalog.Courses)),
-		Order:   append([]string(nil), courseCatalog.Order...),
-	}
-	for id, course := range courseCatalog.Courses {
-		catalog.Courses[id] = course
-	}
-	return catalog
-}
-
-func updateCourseCatalogSold(id string, sold int) {
-	courseCatalogMu.Lock()
-	defer courseCatalogMu.Unlock()
-	course, ok := courseCatalog.Courses[id]
-	if !ok {
-		return
-	}
-	course.Sold = sold
-	courseCatalog.Courses[id] = course
-}
-
-func parseCategoriesCSV(r io.Reader) ([]Category, error) {
-	reader := csv.NewReader(r)
-	reader.LazyQuotes = true
-	records, err := reader.ReadAll()
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse category sheet CSV: %w", err)
-	}
-	if len(records) < 2 {
-		return nil, fmt.Errorf("category sheet has no data rows (only %d rows)", len(records))
-	}
-
-	colIdx := map[string]int{}
-	for i, header := range records[0] {
-		name := strings.ToLower(strings.TrimSpace(header))
-		name = strings.Join(strings.Fields(name), " ")
-		colIdx[name] = i
-	}
-	for _, name := range []string{"category id", "title", "status"} {
-		if _, ok := colIdx[name]; !ok {
-			return nil, fmt.Errorf("category sheet is missing required column: %q", name)
-		}
-	}
-
-	col := func(row []string, name string) string {
-		idx, ok := colIdx[name]
-		if !ok || idx >= len(row) {
-			return ""
-		}
-		return strings.TrimSpace(row[idx])
-	}
-
-	loaded := make([]Category, 0, len(records)-1)
-	for _, row := range records[1:] {
-		if !strings.EqualFold(col(row, "status"), "enabled") {
-			continue
-		}
-		id := col(row, "category id")
-		title := col(row, "title")
-		if id == "" || title == "" {
-			continue
-		}
-		loaded = append(loaded, Category{
-			ID:          id,
-			Title:       title,
-			Description: col(row, "description"),
-		})
-	}
-	if len(loaded) == 0 {
-		return nil, fmt.Errorf("category sheet has no enabled categories")
-	}
-	return loaded, nil
-}
-
 // parseCurrencyInt extracts an integer from a string that may contain currency symbols (₹), commas, or percent signs.
 var currencyCleanRe = regexp.MustCompile(`[^\d]`)
 
@@ -968,7 +820,7 @@ func parseCurrencyInt(s string) int {
 // the contents map and contentOrder slice.
 // Expected columns: id, title, description, category, price, offer_price, discount_percent,
 //
-//	google_drive_id, google_drive_ids (pipe- or whitespace-separated URLs), file_path
+//	google_drive_id, google_drive_ids (pipe-separated URLs), file_path
 func loadContentsFromSheet(sheetID string) error {
 	csvURL := sheetCSVURL(sheetID, 0)
 
@@ -1039,14 +891,19 @@ func loadContentsFromSheet(sheetID string) error {
 			FilePath:        col(row, "file_path"),
 		}
 
-		// Parse pipe- or whitespace-separated google_drive_ids.
+		// Parse pipe-separated google_drive_ids: "url1|url2|..."
 		// The sheet stores just URLs; titles are derived from the content title
 		driveIDsRaw := col(row, "google_drive_ids")
 		if driveIDsRaw != "" {
-			parts := splitDriveLinks(driveIDsRaw)
+			parts := strings.Split(driveIDsRaw, "|")
 			for _, part := range parts {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
 				c.GoogleDriveIDs = append(c.GoogleDriveIDs, GoogleDriveLink{
-					ID: part,
+					Title: c.Title,
+					ID:    part,
 				})
 			}
 		}
@@ -1079,6 +936,232 @@ func loadContentsFromSheet(sheetID string) error {
 	contentsMu.Unlock()
 
 	return nil
+}
+
+// normalizeYouTubeEmbedURL converts standard YouTube URLs to embed URLs when possible.
+func normalizeYouTubeEmbedURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimPrefix(parsed.Hostname(), "www."))
+	if host == "youtu.be" {
+		id := strings.Trim(parsed.Path, "/")
+		if id != "" {
+			return "https://www.youtube.com/embed/" + id
+		}
+	}
+	if host == "youtube.com" || host == "m.youtube.com" || host == "youtube-nocookie.com" {
+		if strings.HasPrefix(parsed.Path, "/embed/") {
+			return raw
+		}
+		if parsed.Path == "/watch" {
+			if id := parsed.Query().Get("v"); id != "" {
+				return "https://www.youtube.com/embed/" + id
+			}
+		}
+		if strings.HasPrefix(parsed.Path, "/shorts/") {
+			id := strings.Trim(strings.TrimPrefix(parsed.Path, "/shorts/"), "/")
+			if id != "" {
+				return "https://www.youtube.com/embed/" + id
+			}
+		}
+	}
+	return raw
+}
+
+// loadVideosFromSheet fetches the videos tab CSV from Google Sheets and parses it into the videos slice.
+// Expected columns: title, link, status (optional; only "Enabled" rows are included when set).
+func loadVideosFromSheet(sheetID string, gid int) error {
+	csvURL := sheetCSVURL(sheetID, gid)
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Get(csvURL)
+	if err != nil {
+		return fmt.Errorf("failed to fetch videos sheet CSV: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("videos sheet CSV fetch returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	reader := csv.NewReader(resp.Body)
+	reader.LazyQuotes = true
+	records, err := reader.ReadAll()
+	if err != nil {
+		return fmt.Errorf("failed to parse videos sheet CSV: %w", err)
+	}
+
+	if len(records) < 2 {
+		return fmt.Errorf("videos sheet has no data rows (only %d rows)", len(records))
+	}
+
+	header := records[0]
+	colIdx := map[string]int{}
+	for i, col := range header {
+		colIdx[strings.TrimSpace(strings.ToLower(col))] = i
+	}
+
+	for _, reqCol := range []string{"title", "link"} {
+		if _, ok := colIdx[reqCol]; !ok {
+			return fmt.Errorf("videos sheet is missing required column: %q (found: %v)", reqCol, header)
+		}
+	}
+
+	col := func(row []string, name string) string {
+		idx, ok := colIdx[name]
+		if !ok || idx >= len(row) {
+			return ""
+		}
+		return strings.TrimSpace(row[idx])
+	}
+
+	newVideos := make([]Video, 0, len(records)-1)
+	for _, row := range records[1:] {
+		title := col(row, "title")
+		link := normalizeYouTubeEmbedURL(col(row, "link"))
+		status := col(row, "status")
+
+		if title == "" || link == "" {
+			continue
+		}
+		if status != "" && !strings.EqualFold(status, "enabled") {
+			continue
+		}
+
+		newVideos = append(newVideos, Video{
+			Title:  title,
+			Link:   link,
+			Status: status,
+		})
+	}
+
+	videosMu.Lock()
+	videos = newVideos
+	videosMu.Unlock()
+
+	return nil
+}
+
+// loadReviewsFromSheet loads student reviews from a Google Sheet tab.
+// Expected columns: name, short desc1, short desc2, review, img, status (optional).
+func loadReviewsFromSheet(sheetID string, gid int) error {
+	csvURL := sheetCSVURL(sheetID, gid)
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Get(csvURL)
+	if err != nil {
+		return fmt.Errorf("failed to fetch reviews sheet CSV: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("reviews sheet CSV fetch returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	reader := csv.NewReader(resp.Body)
+	reader.LazyQuotes = true
+	records, err := reader.ReadAll()
+	if err != nil {
+		return fmt.Errorf("failed to parse reviews sheet CSV: %w", err)
+	}
+	if len(records) < 2 {
+		return fmt.Errorf("reviews sheet has no data rows (only %d rows)", len(records))
+	}
+
+	header := records[0]
+	colIdx := map[string]int{}
+	for i, col := range header {
+		name := strings.TrimSpace(strings.ToLower(col))
+		name = strings.NewReplacer("short desc1", "short desc1", "short desc2", "short desc2").Replace(name)
+		colIdx[name] = i
+	}
+
+	for _, reqCol := range []string{"name", "review"} {
+		if _, ok := colIdx[reqCol]; !ok {
+			return fmt.Errorf("reviews sheet is missing required column: %q (found: %v)", reqCol, header)
+		}
+	}
+
+	col := func(row []string, name string) string {
+		idx, ok := colIdx[name]
+		if !ok || idx >= len(row) {
+			return ""
+		}
+		return strings.TrimSpace(row[idx])
+	}
+
+	newReviews := make([]Review, 0, len(records)-1)
+	for _, row := range records[1:] {
+		status := col(row, "status")
+		if status != "" && !strings.EqualFold(status, "enabled") {
+			continue
+		}
+
+		name := col(row, "name")
+		reviewText := col(row, "review")
+		if name == "" || reviewText == "" {
+			continue
+		}
+
+		image := strings.TrimSpace(col(row, "img"))
+		if image == "" {
+			image = "/static/anonymous-avatar.svg"
+		}
+
+		newReviews = append(newReviews, Review{
+			Name:       name,
+			ShortDesc1: col(row, "short desc1"),
+			ShortDesc2: col(row, "short desc2"),
+			Review:     reviewText,
+			Image:      image,
+			Status:     status,
+		})
+	}
+
+	reviewsMu.Lock()
+	reviews = newReviews
+	reviewsMu.Unlock()
+	return nil
+}
+
+func loadCourseOffers() (CourseOfferFile, error) {
+	state := CourseOfferFile{Courses: map[string]CourseOfferState{}}
+	data, err := os.ReadFile(offerStatePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return state, nil
+		}
+		return state, err
+	}
+	if len(data) == 0 {
+		return state, nil
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return state, err
+	}
+	if state.Courses == nil {
+		state.Courses = map[string]CourseOfferState{}
+	}
+	return state, nil
+}
+
+func saveCourseOffers(state CourseOfferFile) error {
+	if err := os.MkdirAll(filepath.Dir(offerStatePath), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(offerStatePath, data, 0o644)
 }
 
 func getenv(key, fallback string) string {
@@ -1154,10 +1237,6 @@ func extractDriveFileID(value string) string {
 		return id
 	}
 	return ""
-}
-
-func splitDriveLinks(raw string) []string {
-	return strings.Fields(strings.ReplaceAll(raw, "|", " "))
 }
 
 func (cfg DriveOAuthConfig) Configured() bool {
@@ -1384,7 +1463,6 @@ type resendPayload struct {
 	To          []string           `json:"to"`
 	Subject     string             `json:"subject"`
 	Text        string             `json:"text"`
-	HTML        string             `json:"html,omitempty"`
 	Attachments []resendAttachment `json:"attachments,omitempty"`
 }
 
@@ -1405,27 +1483,14 @@ func sendDeliveryEmail(resendAPIKey, resendFrom, to, buyerName string, content C
 	if err != nil {
 		return fmt.Errorf("failed to parse email template: %w", err)
 	}
-	htmlTemplateText, err := os.ReadFile("./web/email_templates/purchase_success.html")
-	if err != nil {
-		return fmt.Errorf("failed to read HTML email template: %w", err)
-	}
-	htmlTmpl, err := htmltemplate.New("purchase_success_html").Parse(string(htmlTemplateText))
-	if err != nil {
-		return fmt.Errorf("failed to parse HTML email template: %w", err)
-	}
 
 	var rendered bytes.Buffer
-	data := map[string]interface{}{
+	if err := tmpl.Execute(&rendered, map[string]interface{}{
 		"BuyerName": buyerName,
 		"Title":     content.Title,
 		"Links":     links,
-	}
-	if err := tmpl.Execute(&rendered, data); err != nil {
+	}); err != nil {
 		return fmt.Errorf("failed to render email template: %w", err)
-	}
-	var renderedHTML bytes.Buffer
-	if err := htmlTmpl.Execute(&renderedHTML, data); err != nil {
-		return fmt.Errorf("failed to render HTML email template: %w", err)
 	}
 
 	payload := resendPayload{
@@ -1433,7 +1498,6 @@ func sendDeliveryEmail(resendAPIKey, resendFrom, to, buyerName string, content C
 		To:      []string{to},
 		Subject: "Your purchase is confirmed - Download link",
 		Text:    rendered.String(),
-		HTML:    renderedHTML.String(),
 	}
 
 	if len(links) == 0 {
@@ -1578,20 +1642,14 @@ func courseOfferAttachments(course CourseOfferState) ([]resendAttachment, error)
 func deliveryLinks(content Content) []deliveryLink {
 	if len(content.GoogleDriveIDs) > 0 {
 		links := make([]deliveryLink, 0, len(content.GoogleDriveIDs))
-		for i, item := range content.GoogleDriveIDs {
+		for _, item := range content.GoogleDriveIDs {
 			link := driveShareLink(item.ID)
 			if link == "" {
 				continue
 			}
 			title := strings.TrimSpace(item.Title)
 			if title == "" {
-				if len(content.GoogleDriveIDs) == 1 {
-					title = content.Title
-				} else if content.Title != "" {
-					title = fmt.Sprintf("%s - PDF %d", content.Title, i+1)
-				} else {
-					title = fmt.Sprintf("PDF %d", i+1)
-				}
+				title = content.Title
 			}
 			links = append(links, deliveryLink{Title: title, URL: link})
 		}

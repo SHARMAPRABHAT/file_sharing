@@ -179,78 +179,7 @@
         <p>Short feedback from learners using Neha's Academy for Paper I revision, lectures, and note-based preparation.</p>
       </div>
 
-      <div class="reviews-scroller" aria-label="Student review cards">
-        <article class="review-card">
-          <div class="review-top">
-            <div class="review-image">
-              <img src="/static/anonymous-avatar.svg" alt="Anonymous student profile" />
-            </div>
-            <div class="review-person">
-              <strong>Anjali Sharma</strong>
-              <span>UGC NET Aspirant</span>
-              <span class="review-tag">Paper I Notes</span>
-            </div>
-          </div>
-          <div class="review-rating" aria-label="5 out of 5 stars">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
-          <p class="review-quote">"The notes helped me revise faster because the points were arranged topic-wise. I could open one unit and finish revision without searching everywhere."</p>
-        </article>
-        <article class="review-card featured-review">
-          <div class="review-top">
-            <div class="review-image">
-              <img src="/static/anonymous-avatar.svg" alt="Anonymous student profile" />
-            </div>
-            <div class="review-person">
-              <strong>Priya Raj</strong>
-              <span>Paper I Student</span>
-              <span class="review-tag">Lectures + Notes</span>
-            </div>
-          </div>
-          <div class="review-rating" aria-label="5 out of 5 stars">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
-          <p class="review-quote">"The lecture style is calm and direct. I could connect the notes with the videos and make my own short revision plan."</p>
-        </article>
-        <article class="review-card">
-          <div class="review-top">
-            <div class="review-image">
-              <img src="/static/anonymous-avatar.svg" alt="Anonymous student profile" />
-            </div>
-            <div class="review-person">
-              <strong>Megha Kumari</strong>
-              <span>Revision Batch Learner</span>
-              <span class="review-tag">Purchase Experience</span>
-            </div>
-          </div>
-          <div class="review-rating" aria-label="5 out of 5 stars">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
-          <p class="review-quote">"Buying was simple, and the material felt much cleaner than random screenshots. The email delivery also made it easy to keep everything safe."</p>
-        </article>
-        <article class="review-card">
-          <div class="review-top">
-            <div class="review-image">
-              <img src="/static/anonymous-avatar.svg" alt="Anonymous student profile" />
-            </div>
-            <div class="review-person">
-              <strong>Nisha Verma</strong>
-              <span>Mock Test Learner</span>
-              <span class="review-tag">Revision Support</span>
-            </div>
-          </div>
-          <div class="review-rating" aria-label="5 out of 5 stars">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
-          <p class="review-quote">"The language was simple, so I did not feel stuck while revising. The highlighted points helped me remember topics before mock tests."</p>
-        </article>
-        <article class="review-card">
-          <div class="review-top">
-            <div class="review-image">
-              <img src="/static/anonymous-avatar.svg" alt="Anonymous student profile" />
-            </div>
-            <div class="review-person">
-              <strong>Ritika Singh</strong>
-              <span>Final Revision Student</span>
-              <span class="review-tag">Exam Revision</span>
-            </div>
-          </div>
-          <div class="review-rating" aria-label="5 out of 5 stars">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
-          <p class="review-quote">"I liked that the notes were not overcrowded. They gave me enough explanation for concepts and enough space to revise quickly."</p>
-        </article>
-      </div>
+      <div class="reviews-scroller" id="reviewsGrid" aria-label="Student review cards"></div>
     </section>
 
     <section id="faq" class="section-block faq-section">
@@ -458,6 +387,57 @@
 
     async function updateVideos() {
       const videoGrid = document.getElementById('videoGrid');
+      const fallbackVideos = [
+        {
+          title: 'Higher Education का Legal Framework: Constitution से Campus तक!',
+          link: 'https://www.youtube.com/embed/Qy7uc_Rd02w'
+        },
+        {
+          title: 'Bank ≠ Just Deposits! Know How Commercial Banks Drive the Economy!',
+          link: 'https://www.youtube.com/embed/yj09NH5Oz3o'
+        },
+        {
+          title: 'UGC NET Paper 1 Masterclass: Concepts + MCQs + Tips',
+          link: 'https://www.youtube.com/embed/5f8M8tQDfm0'
+        }
+
+        async function updateReviews() {
+          const reviewsGrid = document.getElementById('reviewsGrid');
+          const fallbackReviews = [
+            { name: 'Anjali Sharma', short_desc1: 'UGC NET Aspirant', short_desc2: 'Paper I Notes', review: 'The notes helped me revise faster because the points were arranged topic-wise. I could open one unit and finish revision without searching everywhere.', image: '/static/anonymous-avatar.svg' },
+            { name: 'Priya Raj', short_desc1: 'Paper I Student', short_desc2: 'Lectures + Notes', review: 'The lecture style is calm and direct. I could connect the notes with the videos and make my own short revision plan.', image: '/static/anonymous-avatar.svg' },
+            { name: 'Megha Kumari', short_desc1: 'Revision Batch Learner', short_desc2: 'Purchase Experience', review: 'Buying was simple, and the material felt much cleaner than random screenshots. The email delivery also made it easy to keep everything safe.', image: '/static/anonymous-avatar.svg' },
+            { name: 'Nisha Verma', short_desc1: 'Mock Test Learner', short_desc2: 'Revision Support', review: 'The language was simple, so I did not feel stuck while revising. The highlighted points helped me remember topics before mock tests.', image: '/static/anonymous-avatar.svg' },
+            { name: 'Ritika Singh', short_desc1: 'Final Revision Student', short_desc2: 'Exam Revision', review: 'I liked that the notes were not overcrowded. They gave me enough explanation for concepts and enough space to revise quickly.', image: '/static/anonymous-avatar.svg' }
+          ];
+
+          const renderReviews = (reviews) => reviews.map((review, index) => `
+            <article class="review-card${index === 1 ? ' featured-review' : ''}">
+              <div class="review-top">
+                <div class="review-image">
+                  <img src="${escapeHTML(review.image || '/static/anonymous-avatar.svg')}" alt="Student profile" />
+                </div>
+                <div class="review-person">
+                  <strong>${escapeHTML(review.name || 'Student')}</strong>
+                  <span>${escapeHTML(review.short_desc1 || '')}</span>
+                  <span class="review-tag">${escapeHTML(review.short_desc2 || '')}</span>
+                </div>
+              </div>
+              <div class="review-rating" aria-label="5 out of 5 stars">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
+              <p class="review-quote">"${escapeHTML(review.review || '')}"</p>
+            </article>
+          `).join('');
+
+          try {
+            const response = await fetch('/api/reviews');
+            const data = await response.json();
+            if (!response.ok || !Array.isArray(data)) throw new Error('No reviews available');
+            reviewsGrid.innerHTML = renderReviews(data.length ? data : fallbackReviews);
+          } catch (error) {
+            reviewsGrid.innerHTML = renderReviews(fallbackReviews);
+          }
+        }
+      ];
       const ctaHTML = `
         <article class="video-card video-cta">
           <div>
@@ -467,16 +447,8 @@
           </div>
         </article>
       `;
-
-      try {
-        const response = await fetch('/api/videos');
-        const data = await response.json();
-
-        if (!response.ok || !Array.isArray(data)) {
-          throw new Error('No videos available');
-        }
-
-        const cardsHTML = data
+      const renderVideos = (videos) => {
+        return videos
           .map((video) => {
             const src = safeVideoURL(video.link);
             const title = escapeHTML(video.title || 'Untitled Video');
@@ -498,17 +470,28 @@
             `;
           })
           .join('');
+      };
 
+      try {
+        const response = await fetch('/api/videos');
+        const data = await response.json();
+
+        if (!response.ok || !Array.isArray(data)) {
+          throw new Error('No videos available');
+        }
+
+        const cardsHTML = renderVideos(data.length ? data : fallbackVideos);
         videoGrid.innerHTML = cardsHTML + ctaHTML;
       } catch (error) {
         videoGrid.setAttribute('data-status', 'fallback');
-        videoGrid.innerHTML = ctaHTML;
+        videoGrid.innerHTML = renderVideos(fallbackVideos) + ctaHTML;
       }
     }
 
     document.getElementById('year').textContent = new Date().getFullYear();
     updateProducts();
     updateVideos();
+    updateReviews();
   </script>
 </body>
 </html>
